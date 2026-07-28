@@ -61,6 +61,32 @@ function conversationHasContact(message, history) {
   return history.some(msg => msg.role === 'user' && hasContact(msg.content));
 }
 
+const PRIMARY_MODEL = 'gemini-2.5-flash-lite';
+// Stable alias, used only on the last retry when the primary is overloaded or
+// out of quota — it routes to a current flash model with its own capacity.
+const FALLBACK_MODEL = 'gemini-flash-latest';
+
+const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+
+// Gemini free tier throws 503 (model overloaded) and 429 (quota) under load.
+// Both are transient, so retry with backoff and fall back to a sturdier model
+// on the last attempt instead of surfacing a 500 to the visitor.
+async function generateWithRetry(ai, config, { retries = 2 } = {}) {
+  let lastErr;
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    const model = attempt === retries ? FALLBACK_MODEL : config.model;
+    try {
+      return await ai.models.generateContent({ ...config, model });
+    } catch (err) {
+      lastErr = err;
+      const status = err?.status;
+      if (status !== 503 && status !== 429) throw err;
+      if (attempt < retries) await sleep(500 * (attempt + 1));
+    }
+  }
+  throw lastErr;
+}
+
 /**
  * Main chat endpoint handler
  * @param {Request} req - Incoming request
@@ -140,7 +166,7 @@ export default async function handler(req, res) {
     contents.push({ role: 'user', parts: [{ text: message }] });
 
     const generateConfig = {
-      model: 'gemini-2.5-flash-lite',
+      model: PRIMARY_MODEL,
       contents,
       config: {
         systemInstruction: systemPrompt,
@@ -149,13 +175,13 @@ export default async function handler(req, res) {
     };
 
     // Generate response using Gemini
-    let response = await ai.models.generateContent(generateConfig);
+    let response = await generateWithRetry(ai, generateConfig);
 
     // Fallback: if no function call but conversation has contact info (email or
     // phone), force extraction so we don't drop the lead.
     if (!response.functionCalls?.length && process.env.GOOGLE_SHEETS_WEBHOOK_URL
         && conversationHasContact(message, conversationHistory)) {
-      response = await ai.models.generateContent({
+      response = await generateWithRetry(ai, {
         ...generateConfig,
         config: {
           ...generateConfig.config,
@@ -185,7 +211,7 @@ export default async function handler(req, res) {
         parts: [{ functionResponse: { name: call.name, response: { result } } }],
       });
 
-      response = await ai.models.generateContent(generateConfig);
+      response = await generateWithRetry(ai, generateConfig);
     }
 
     const responseText = response.text;
@@ -208,10 +234,22 @@ export default async function handler(req, res) {
       });
     }
 
-    if (error.message?.includes('quota') || error.message?.includes('rate limit')) {
+    // 429 quota / 503 overloaded: transient. We already retried; tell the
+    // visitor it's a temporary capacity issue so the UI can invite a retry
+    // instead of showing a generic failure.
+    if (error.status === 429 || error.message?.includes('quota') || error.message?.includes('rate limit')) {
       return res.status(429).json({
         error: 'Rate limit exceeded',
-        message: 'Too many requests. Please try again in a moment.'
+        message: 'The assistant is getting a lot of requests right now. Please try again in a few seconds.',
+        retryable: true
+      });
+    }
+
+    if (error.status === 503) {
+      return res.status(503).json({
+        error: 'Model overloaded',
+        message: 'The assistant is momentarily busy. Please try again in a few seconds.',
+        retryable: true
       });
     }
 
