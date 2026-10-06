@@ -1,6 +1,6 @@
 // GENERADO por scripts/sync-dogma.mjs desde el CV base (el dogma). No editar a mano:
 // los cambios se pierden en la próxima sincronización. Para cambiar un dato, tocá el dogma.
-export const dogmaHash = '1ff05e19cb94';
+export const dogmaHash = 'ee8e53b406ac';
 export const dogmaContext = `
 # Pedro Díaz
 Desarrollador Full-Stack Senior · PHP · Laravel · TypeScript · SvelteKit · Integraciones de IA y pagos
@@ -96,7 +96,7 @@ API serverless en Vercel con historial de conversación, rate limiting y CORS.
 - Amnistía Internacional, Uruguay — Web Manager: sitio y campañas de donación online.
 
 ## Idiomas
-**Español:** Nativo · **Inglés:** Fluido (C1) · **Portugués:** Fluido
+**Español:** Nativo · **Inglés:** Fluido · **Portugués:** Fluido
 
 ## Educación
 **Licenciatura en Ciencias de la Comunicación** – Universidad de la República (Uruguay)
