@@ -2,25 +2,29 @@
   "name": "cv-chatbot-api",
   "version": "0.1.0",
   "type": "module",
-  "description": "AI chatbot microservice API for Pedro Díaz's portfolio - powered by Google Gemini",
+  "description": "AI chatbot microservice API for Pedro Díaz's portfolio - powered by DeepSeek",
   "main": "api/chat.js",
   "scripts": {
     "dev": "npx -y vercel@latest dev",
-    "deploy": "vercel --prod"
+    "sync": "node scripts/sync-dogma.mjs",
+    "check": "node scripts/sync-dogma.mjs --check",
+    "status": "node scripts/sync-dogma.mjs --status",
+    "deploy": "node scripts/sync-dogma.mjs && vercel --prod"
   },
   "keywords": [
     "chatbot",
     "ai",
-    "gemini",
+    "deepseek",
     "portfolio",
     "api"
   ],
   "author": "Pedro Díaz",
   "license": "MIT",
   "devDependencies": {
-    "vercel": "^50.0.0"
+    "vercel": "^59.11.7",
+    "yaml": "^2.9.1"
   },
   "dependencies": {
-    "@google/genai": "^1.38.0"
+    "openai": "^7.10.0"
   }
 }

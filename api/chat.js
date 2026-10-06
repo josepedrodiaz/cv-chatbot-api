@@ -1,19 +1,23 @@
-import { GoogleGenAI, Type, FunctionCallingConfigMode } from '@google/genai';
+import OpenAI from 'openai';
 import { pedroContext, chatbotInstructions } from '../context/pedro-info.js';
 import { setCorsHeaders } from '../lib/cors.js';
 
+// Lead capture tool in OpenAI/DeepSeek function-calling format.
 const saveLeadDeclaration = {
-  name: 'save_lead',
-  description: 'Save contact information when a visitor provides their name and email/phone to get in touch with Pedro.',
-  parameters: {
-    type: Type.OBJECT,
-    properties: {
-      name:    { type: Type.STRING, description: 'Full name of the person' },
-      email:   { type: Type.STRING, description: 'Email address' },
-      phone:   { type: Type.STRING, description: 'Phone number' },
-      message: { type: Type.STRING, description: 'What they want to discuss or context' },
+  type: 'function',
+  function: {
+    name: 'save_lead',
+    description: 'Save contact information when a visitor provides their name and email/phone to get in touch with Pedro.',
+    parameters: {
+      type: 'object',
+      properties: {
+        name:    { type: 'string', description: 'Full name of the person' },
+        email:   { type: 'string', description: 'Email address' },
+        phone:   { type: 'string', description: 'Phone number' },
+        message: { type: 'string', description: 'What they want to discuss or context' },
+      },
+      required: ['name'],
     },
-    required: ['name'],
   },
 };
 
@@ -61,26 +65,42 @@ function conversationHasContact(message, history) {
   return history.some(msg => msg.role === 'user' && hasContact(msg.content));
 }
 
-const PRIMARY_MODEL = 'gemini-2.5-flash-lite';
-// Stable alias, used only on the last retry when the primary is overloaded or
-// out of quota — it routes to a current flash model with its own capacity.
-const FALLBACK_MODEL = 'gemini-flash-latest';
+const MODEL = 'deepseek-chat';
 
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 
-// Gemini free tier throws 503 (model overloaded) and 429 (quota) under load.
-// Both are transient, so retry with backoff and fall back to a sturdier model
-// on the last attempt instead of surfacing a 500 to the visitor.
-async function generateWithRetry(ai, config, { retries = 2 } = {}) {
+// DeepSeek throws 429 (rate limit) and 5xx (overloaded) under load, and the
+// request can also time out. All of those are transient, so retry with backoff
+// and only surface a friendly "try again" to the visitor after the retries.
+function isTransientError(err) {
+  if (!err) return false;
+  // 429 rate limit and 5xx overloaded responses.
+  if (err.status === 429) return true;
+  if (typeof err.status === 'number' && err.status >= 500 && err.status < 600) return true;
+  // OpenAI SDK connection/timeout errors are transient network issues.
+  if (/APIConnection(?:Timeout)?Error/i.test(err.name || '')) return true;
+  // Walk the cause chain for known transient codes/messages (fetch/undici).
+  let node = err;
+  while (node) {
+    if (node.code && /ETIMEDOUT|ECONNRESET|ECONNREFUSED|ECONNABORTED|EAI_AGAIN|UND_ERR_CONNECT_TIMEOUT|UND_ERR_SOCKET|UND_ERR_HEADERS_TIMEOUT/.test(node.code)) {
+      return true;
+    }
+    if (node.message && /timeout|timed out|rate limit|too many requests|overloaded|service unavailable|connection error|other side closed/i.test(node.message)) {
+      return true;
+    }
+    node = node.cause;
+  }
+  return false;
+}
+
+async function generateWithRetry(ai, params, { retries = 2 } = {}) {
   let lastErr;
   for (let attempt = 0; attempt <= retries; attempt++) {
-    const model = attempt === retries ? FALLBACK_MODEL : config.model;
     try {
-      return await ai.models.generateContent({ ...config, model });
+      return await ai.chat.completions.create(params);
     } catch (err) {
       lastErr = err;
-      const status = err?.status;
-      if (status !== 503 && status !== 429) throw err;
+      if (!isTransientError(err)) throw err;
       if (attempt < retries) await sleep(500 * (attempt + 1));
     }
   }
@@ -140,81 +160,80 @@ export default async function handler(req, res) {
       .map(({ role, content }) => ({ role, content }));
 
     // Check if API key is configured
-    if (!process.env.GEMINI_API_KEY) {
-      console.error('GEMINI_API_KEY not configured');
+    if (!process.env.DEEPSEEK_API_KEY) {
+      console.error('DEEPSEEK_API_KEY not configured');
       return res.status(500).json({
         error: 'Configuration error',
         message: 'API key not configured. Please contact the administrator.'
       });
     }
 
-    // Initialize the AI client
-    const ai = new GoogleGenAI({
-      apiKey: process.env.GEMINI_API_KEY
+    // Initialize the OpenAI-compatible client pointing at DeepSeek.
+    const ai = new OpenAI({
+      apiKey: process.env.DEEPSEEK_API_KEY,
+      baseURL: process.env.DEEPSEEK_BASE_URL || 'https://api.deepseek.com',
     });
 
     const systemPrompt = `${chatbotInstructions}\n\n## Pedro's Information:\n${pedroContext}`;
 
-    // Build structured Content[]
-    const contents = [];
-    for (const msg of conversationHistory) {
-      contents.push({
-        role: msg.role === 'user' ? 'user' : 'model',
-        parts: [{ text: msg.content }],
-      });
-    }
-    contents.push({ role: 'user', parts: [{ text: message }] });
+    // Build OpenAI-style messages: system prompt + the conversation history
+    // (already role/content) + the latest user message.
+    const messages = [
+      { role: 'system', content: systemPrompt },
+      ...conversationHistory,
+      { role: 'user', content: message },
+    ];
 
-    const generateConfig = {
-      model: PRIMARY_MODEL,
-      contents,
-      config: {
-        systemInstruction: systemPrompt,
-        tools: [{ functionDeclarations: [saveLeadDeclaration] }],
-      },
+    const chatParams = {
+      model: MODEL,
+      messages,
+      tools: [saveLeadDeclaration],
     };
 
-    // Generate response using Gemini
-    let response = await generateWithRetry(ai, generateConfig);
+    // Generate response using DeepSeek
+    let completion = await generateWithRetry(ai, chatParams);
+    let responseMessage = completion.choices[0].message;
 
-    // Fallback: if no function call but conversation has contact info (email or
-    // phone), force extraction so we don't drop the lead.
-    if (!response.functionCalls?.length && process.env.GOOGLE_SHEETS_WEBHOOK_URL
+    // Fallback: if the model did not call the tool but the conversation has
+    // contact info (email/phone), force extraction so we don't drop the lead.
+    if (!responseMessage.tool_calls?.length && process.env.GOOGLE_SHEETS_WEBHOOK_URL
         && conversationHasContact(message, conversationHistory)) {
-      response = await generateWithRetry(ai, {
-        ...generateConfig,
-        config: {
-          ...generateConfig.config,
-          toolConfig: {
-            functionCallingConfig: {
-              mode: FunctionCallingConfigMode.ANY,
-              allowedFunctionNames: ['save_lead'],
-            },
-          },
-        },
+      completion = await generateWithRetry(ai, {
+        ...chatParams,
+        tool_choice: { type: 'function', function: { name: 'save_lead' } },
       });
+      responseMessage = completion.choices[0].message;
     }
 
-    // Handle function call (from first or fallback attempt)
-    if (response.functionCalls?.length > 0) {
-      const call = response.functionCalls[0];
+    // Handle tool call (from first or fallback attempt)
+    if (responseMessage.tool_calls?.length > 0) {
+      const toolCall = responseMessage.tool_calls[0];
 
-      let result = { success: false };
-      if (call.name === 'save_lead') {
-        result = await saveLeadToSheet(call.args);
+      let callArgs = {};
+      try {
+        callArgs = JSON.parse(toolCall.function.arguments || '{}');
+      } catch (err) {
+        console.error('Failed to parse save_lead arguments', err);
       }
 
-      // Send function result back to get final text response
-      contents.push(response.candidates[0].content);
-      contents.push({
-        role: 'user',
-        parts: [{ functionResponse: { name: call.name, response: { result } } }],
+      let result = { success: false };
+      if (toolCall.function.name === 'save_lead') {
+        result = await saveLeadToSheet(callArgs);
+      }
+
+      // Send the tool result back to get the final text response.
+      messages.push(responseMessage);
+      messages.push({
+        role: 'tool',
+        tool_call_id: toolCall.id,
+        content: JSON.stringify(result),
       });
 
-      response = await generateWithRetry(ai, generateConfig);
+      completion = await generateWithRetry(ai, { ...chatParams, messages });
+      responseMessage = completion.choices[0].message;
     }
 
-    const responseText = response.text;
+    const responseText = responseMessage.content ?? '';
 
     // Return the response
     return res.status(200).json({
@@ -226,30 +245,21 @@ export default async function handler(req, res) {
   } catch (error) {
     console.error('Chat API Error:', error);
 
-    // Handle specific error types
-    if (error.message?.includes('API key')) {
+    // Invalid API key / auth problems are a configuration issue, not saturation.
+    if (error.status === 401 || /api key|authentication|incorrect api key/i.test(error.message || '')) {
       return res.status(500).json({
         error: 'Configuration error',
         message: 'API authentication failed. Please try again later.'
       });
     }
 
-    // 429 quota / 503 overloaded: transient. We already retried; tell the
-    // visitor it's a temporary capacity issue so the UI can invite a retry
-    // instead of showing a generic failure.
-    if (error.status === 429 || error.message?.includes('quota') || error.message?.includes('rate limit')) {
-      return res.status(429).json({
-        error: 'Rate limit exceeded',
-        message: 'The assistant is getting a lot of requests right now. Please try again in a few seconds.',
-        retryable: true
-      });
-    }
-
-    if (error.status === 503) {
+    // 429 / 5xx / timeout: transient saturation. We already retried; tell the
+    // visitor it's temporarily busy so the UI can invite a retry instead of
+    // showing a generic 500.
+    if (isTransientError(error)) {
       return res.status(503).json({
-        error: 'Model overloaded',
-        message: 'The assistant is momentarily busy. Please try again in a few seconds.',
-        retryable: true
+        success: false,
+        message: 'The assistant is momentarily busy. Please try again in a few seconds.'
       });
     }
 

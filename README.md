@@ -1,6 +1,6 @@
 # CV Chatbot API
 
-AI chatbot microservice for Pedro Díaz's portfolio website, powered by Google Gemini API.
+AI chatbot microservice for Pedro Díaz's portfolio website, powered by DeepSeek AI.
 
 ## 🚀 Overview
 
@@ -8,7 +8,7 @@ This serverless API provides an intelligent chatbot that answers questions about
 
 ## ✨ Features
 
-- 🤖 **AI-Powered**: Uses Google Gemini API for natural language responses
+- 🤖 **AI-Powered**: Uses DeepSeek AI for natural language responses
 - ⚡ **Serverless**: Runs on Vercel Functions (free tier)
 - 🔒 **Secure**: API keys stored as environment variables
 - 🌐 **CORS Enabled**: Ready for cross-origin requests
@@ -22,8 +22,8 @@ This serverless API provides an intelligent chatbot that answers questions about
 Portfolio Website (GitHub Pages)
          ↓ fetch('/api/chat')
     CV Chatbot API (Vercel)
-         ↓ Gemini API call
-    Google Gemini AI
+         ↓ DeepSeek API call
+    DeepSeek AI
          ↓ AI response
     Return to Portfolio
 ```
@@ -32,7 +32,7 @@ Portfolio Website (GitHub Pages)
 
 - Node.js 18+
 - Vercel account (free tier)
-- Google Gemini API key ([Get it free](https://makersuite.google.com/app/apikey))
+- DeepSeek API key ([Get it](https://platform.deepseek.com/api_keys))
 
 ## 🔧 Setup
 
@@ -50,9 +50,9 @@ npm install
 cp .env.example .env
 ```
 
-Edit `.env` and add your Gemini API key:
+Edit `.env` and add your DeepSeek API key:
 ```
-GEMINI_API_KEY=your_actual_api_key_here
+DEEPSEEK_API_KEY=your_actual_api_key_here
 ```
 
 ### 3. Run Locally
@@ -92,7 +92,7 @@ vercel --prod
 
 4. Add environment variable in Vercel dashboard:
    - Go to your project settings
-   - Add `GEMINI_API_KEY`
+   - Add `DEEPSEEK_API_KEY`
    - Apply to Production, Preview, Development
 
 Your API will be live at: `https://your-project.vercel.app/api/chat`
@@ -137,12 +137,12 @@ Send a message to the chatbot.
 
 ## 📝 Updating Information
 
-To update Pedro's professional information:
+Pedro's data comes from his CV base (`~/cv/private/<year>/CV-base-ES.yaml`), not from this repo. To update it:
 
-1. Edit `context/pedro-info.js`
-2. Update the `pedroContext` string
-3. Test locally: `npm run dev`
-4. Deploy: `vercel --prod`
+1. Change the CV base. Running `cv base` (or `npm run sync`) regenerates `context/dogma.generated.js`.
+2. Deploy: `npm run deploy` (syncs again, then `vercel --prod`).
+
+`npm run check` fails if the generated context is out of date. `npm run status` compares the dogma with the live chatbot (via the `context` hash in `/api/health`) and says if a deploy is pending.
 
 ## 🔍 Troubleshooting
 
@@ -155,18 +155,21 @@ To update Pedro's professional information:
 - Localhost origins are added automatically when `NODE_ENV !== 'production'`
 
 **Rate limit errors**
-- Gemini 2.5 Flash Lite free tier: 10 RPM, 25 RPD
-- Daily limit resets at midnight Pacific Time
+- DeepSeek applies rate limits per API key — check your DeepSeek dashboard for your current quota
+- When saturated, the API returns a friendly "try again" message automatically
 
 ## 📦 Project Structure
 
 ```
 cv-chatbot-api/
 ├── api/
-│   ├── chat.js              # Main chat endpoint (Gemini + function calling)
+│   ├── chat.js              # Main chat endpoint (DeepSeek + function calling)
 │   └── health.js            # Health check endpoint
 ├── context/
-│   └── pedro-info.js        # Pedro's professional context
+│   ├── pedro-info.js        # Chatbot instructions
+│   └── dogma.generated.js   # Generated from the CV base, do not edit
+├── scripts/
+│   └── sync-dogma.mjs       # CV base -> dogma.generated.js
 ├── lib/
 │   └── cors.js              # Centralized CORS configuration
 ├── .env                     # Environment variables (gitignored)
@@ -183,7 +186,7 @@ cv-chatbot-api/
 
 - **Runtime**: Node.js 18+
 - **Platform**: Vercel Serverless Functions
-- **AI**: Google Gemini API
+- **AI**: DeepSeek API
 - **Package Manager**: npm
 
 ## 📄 License
@@ -199,4 +202,4 @@ MIT
 
 ---
 
-Built with ❤️ using Google Gemini AI
+Built with ❤️ using DeepSeek AI

@@ -1,4 +1,5 @@
 import { setCorsHeaders } from '../lib/cors.js';
+import { dogmaHash } from '../context/dogma.generated.js';
 
 export default async function handler(req, res) {
   setCorsHeaders(req, res);
@@ -8,19 +9,12 @@ export default async function handler(req, res) {
     return res.status(204).end();
   }
 
-  if (!process.env.GEMINI_API_KEY) {
+  // Health only checks that the API key is configured — no network call to the
+  // LLM provider, so it doesn't depend on upstream uptime or burn rate limit.
+  if (!process.env.DEEPSEEK_API_KEY || process.env.DEEPSEEK_API_KEY.trim() === '') {
     return res.status(503).json({ ok: false });
   }
 
-  try {
-    // Check API key validity without consuming generation quota
-    const url = `https://generativelanguage.googleapis.com/v1beta/models?key=${process.env.GEMINI_API_KEY}&pageSize=1`;
-    const response = await fetch(url);
-    if (!response.ok) {
-      return res.status(503).json({ ok: false });
-    }
-    return res.status(200).json({ ok: true });
-  } catch {
-    return res.status(503).json({ ok: false });
-  }
+  // `context` lo lee scripts/sync-dogma.mjs --status para saber si el dogma cambió desde el último deploy.
+  return res.status(200).json({ ok: true, context: dogmaHash });
 }

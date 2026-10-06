@@ -6,12 +6,12 @@ This file provides guidance to Claude Code when working with this repository.
 
 ## Project Overview
 
-This is a serverless API microservice that powers the AI chatbot on Pedro Díaz's portfolio website. It uses Google Gemini API to provide intelligent responses about Pedro's professional background, skills, and experience.
+This is a serverless API microservice that powers the AI chatbot on Pedro Díaz's portfolio website. It uses the DeepSeek API to provide intelligent responses about Pedro's professional background, skills, and experience.
 
 ## Architecture
 
 **Type**: Serverless API (Vercel Functions)
-**AI Provider**: Google Gemini API (free tier)
+**AI Provider**: DeepSeek API
 **Language**: Node.js (ES modules)
 **Deployment**: Vercel
 
@@ -19,7 +19,7 @@ This is a serverless API microservice that powers the AI chatbot on Pedro Díaz'
 
 1. **Portfolio site** (GitHub Pages) sends user message via fetch
 2. **This API** receives the message at `/api/chat` endpoint
-3. **Gemini AI** processes the message with Pedro's context
+3. **DeepSeek AI** processes the message with Pedro's context
 4. **API** returns the AI response
 5. **Portfolio site** displays response in chat widget
 
@@ -28,10 +28,13 @@ This is a serverless API microservice that powers the AI chatbot on Pedro Díaz'
 ```
 cv-chatbot-api/
 ├── api/
-│   ├── chat.js              # Main chat endpoint (Gemini + function calling)
+│   ├── chat.js              # Main chat endpoint (DeepSeek + function calling)
 │   └── health.js            # Health check endpoint (no quota usage)
 ├── context/
-│   └── pedro-info.js        # Pedro's professional context for AI
+│   ├── pedro-info.js        # Chatbot instructions; re-exports the generated context
+│   └── dogma.generated.js   # GENERATED from the CV base (npm run sync), do not edit
+├── scripts/
+│   └── sync-dogma.mjs       # CV base (dogma) -> dogma.generated.js
 ├── lib/
 │   └── cors.js              # Centralized CORS configuration
 ├── .env                     # Environment variables (not in git)
@@ -50,7 +53,7 @@ cv-chatbot-api/
 Main API endpoint that:
 - Handles POST requests from portfolio site
 - Validates input (message length, format)
-- Calls Gemini API with Pedro's context
+- Calls DeepSeek API with Pedro's context
 - Manages conversation history
 - Returns AI-generated responses
 - Implements CORS for cross-origin requests
@@ -58,10 +61,10 @@ Main API endpoint that:
 
 ### context/pedro-info.js
 Contains two main exports:
-- `pedroContext`: Detailed information about Pedro's skills, experience, and projects
-- `chatbotInstructions`: Guidelines for how the AI should respond
+- `pedroContext`: Pedro's skills, experience, and projects. Re-exported from `dogma.generated.js`, which is generated from the CV base. Do not write CV facts here.
+- `chatbotInstructions`: Guidelines for how the AI should respond (hand-written)
 
-**When updating**: Keep information accurate, professional, and concise. The AI uses this as its knowledge base about Pedro.
+See "Updating Pedro's Information" below.
 
 ### vercel.json
 Vercel deployment configuration:
@@ -74,7 +77,7 @@ Vercel deployment configuration:
 ### Prerequisites
 - Node.js 18+ installed
 - Vercel CLI installed (`npm i -g vercel`)
-- Google Gemini API key (free at https://makersuite.google.com/app/apikey)
+- DeepSeek API key (get it at https://platform.deepseek.com/api_keys)
 
 ### Setup
 
@@ -88,9 +91,9 @@ Vercel deployment configuration:
    cp .env.example .env
    ```
 
-3. Add your Gemini API key to `.env`:
+3. Add your DeepSeek API key to `.env`:
    ```
-   GEMINI_API_KEY=your_actual_api_key_here
+   DEEPSEEK_API_KEY=your_actual_api_key_here
    ```
 
 4. Run development server:
@@ -134,7 +137,7 @@ Expected response:
 
 3. Add environment variable in Vercel dashboard:
    - Go to: https://vercel.com/your-project/settings/environment-variables
-   - Add: `GEMINI_API_KEY` with your API key
+   - Add: `DEEPSEEK_API_KEY` with your API key
    - Select: Production, Preview, Development
 
 4. Your API will be live at: `https://your-project.vercel.app/api/chat`
@@ -206,8 +209,7 @@ POST https://your-project.vercel.app/api/chat
 - **Development**: `localhost:8000` and `localhost:3000` added only when `NODE_ENV !== 'production'`
 
 ### Rate Limiting
-- Gemini 2.5 Flash Lite free tier: **10 RPM, 25 RPD, 250K TPM**
-- Daily limit resets at midnight Pacific Time
+- DeepSeek applies rate limits per API key — check your DeepSeek dashboard for your current quota
 - The lead capture fallback mechanism uses 2 API calls per lead
 
 ### Input Validation
@@ -218,24 +220,28 @@ POST https://your-project.vercel.app/api/chat
 
 ## Updating Pedro's Information
 
-When Pedro's professional information changes:
+Pedro's data is NOT edited here. The source of truth is the CV base (the "dogma"), `~/cv/private/<year>/CV-base-ES.yaml`, which lives outside git and has no deploy. `context/dogma.generated.js` is generated from it by `scripts/sync-dogma.mjs` (email, phone and `contacto_por_empresa` are never copied).
 
-1. Edit `context/pedro-info.js`
-2. Update `pedroContext` with new information
-3. Keep information accurate and professional
-4. Test locally with `npm run dev`
-5. Deploy with `npm run deploy`
+When Pedro's information changes:
+
+1. Change it in the dogma (never in `context/`).
+2. `cv base` regenerates the CV PDF and runs `npm run sync` here. You can also run `npm run sync` by hand; `npm run check` fails if the generated file is stale.
+3. `npm run deploy` runs the sync again and then `vercel --prod`, so a deploy never ships an old context.
+
+The deploy is the one manual step, so there is a guard. `/api/health` returns `context`, the hash of the context the live chatbot was deployed with. `npm run status` compares it with the dogma (0 = matches, 1 = deploy needed, 2 = could not check). It runs at the end of every `cv` command and, through the Claude Code hook `scripts/dogma-hook.sh` (registered in `~/.claude/settings.json`), whenever `CV-base-ES.yaml` is edited from a Claude session. If it says deploy, run `npm run deploy`.
+
+Behaviour rules (tone, lead capture, boundaries) are the only thing hand-written, in `chatbotInstructions` inside `context/pedro-info.js`. Keep CV facts out of it.
 
 ## Troubleshooting
 
 ### "API key not configured"
-- Check `.env` file exists and contains `GEMINI_API_KEY`
+- Check `.env` file exists and contains `DEEPSEEK_API_KEY`
 - For production: verify environment variable in Vercel dashboard
 
 ### "Rate limit exceeded"
-- Gemini free tier limit reached (10 RPM or 25 RPD)
-- Daily limit resets at midnight Pacific Time (4 AM Argentina)
-- Don't run many test calls in sequence — burns through daily quota fast
+- DeepSeek rate limit reached for your API key
+- The API returns a friendly "try again" message when saturated
+- Don't run many test calls in sequence — burns through quota fast
 
 ### CORS errors
 - Verify `Access-Control-Allow-Origin` header
@@ -243,7 +249,7 @@ When Pedro's professional information changes:
 
 ### "500 Internal Server Error"
 - Check Vercel function logs
-- Verify Gemini API key is valid
+- Verify DeepSeek API key is valid
 - Check for syntax errors in recent changes
 
 ## Branch Information
