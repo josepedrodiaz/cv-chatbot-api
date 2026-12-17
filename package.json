@@ -6,7 +6,8 @@
   "main": "api/chat.js",
   "scripts": {
     "dev": "npx -y vercel@latest dev",
-    "deploy": "vercel --prod"
+    "deploy": "vercel --prod",
+    "test": "node --test lib/*.test.js"
   },
   "keywords": [
     "chatbot",

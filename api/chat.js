@@ -1,6 +1,10 @@
 import { GoogleGenAI, Type, FunctionCallingConfigMode } from '@google/genai';
 import { pedroContext, chatbotInstructions } from '../context/pedro-info.js';
 import { setCorsHeaders } from '../lib/cors.js';
+import {
+  buildEvent, buildUserData, fbcFrom, fbpFrom, isAllowedSourceUrl,
+  isConfigured, newEventId, requestContext, sendEvents, splitName,
+} from '../lib/meta-capi.js';
 
 const saveLeadDeclaration = {
   name: 'save_lead',
@@ -40,6 +44,41 @@ async function saveLeadToSheet(args) {
     console.error('saveLeadToSheet failed', err);
     return { success: false };
   }
+}
+
+/**
+ * Sends a server-side Lead to Meta once the lead is saved. Returns the
+ * event_id so the widget can fire the pixel's Lead with the same id (Meta
+ * then keeps one of the two). Returns null when tracking is off. Tracking
+ * never breaks the chat: sendEvents() logs errors instead of throwing.
+ */
+async function trackLead(args, req, tracking) {
+  if (!isConfigured()) return null;
+
+  const url = isAllowedSourceUrl(tracking?.url) ? tracking.url : 'https://www.josepedrodiaz.com/';
+  const { fn, ln } = splitName(args.name);
+  const eventId = newEventId();
+
+  const event = buildEvent({
+    name: 'Lead',
+    id: eventId,
+    sourceUrl: url,
+    userData: buildUserData({
+      ...requestContext(req),
+      em: args.email,
+      ph: args.phone,
+      fn,
+      ln,
+      fbp: fbpFrom(tracking?.fbp),
+      fbc: fbcFrom(tracking?.fbc, url),
+    }),
+    customData: { content_name: 'Portfolio chatbot', lead_source: 'ai_chatbot' },
+  });
+
+  // Awaited: a Vercel function may be frozen right after it responds.
+  // Even if Meta rejects it, return the id so the pixel's Lead still fires.
+  await sendEvents([event]);
+  return eventId;
 }
 
 const EMAIL_REGEX = /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/;
@@ -110,7 +149,7 @@ export default async function handler(req, res) {
   }
 
   try {
-    const { message, conversationHistory: rawHistory } = req.body;
+    const { message, conversationHistory: rawHistory, tracking } = req.body;
 
     // Validate input
     if (!message || typeof message !== 'string') {
@@ -195,6 +234,8 @@ export default async function handler(req, res) {
       });
     }
 
+    let leadEventId = null;
+
     // Handle function call (from first or fallback attempt)
     if (response.functionCalls?.length > 0) {
       const call = response.functionCalls[0];
@@ -202,6 +243,9 @@ export default async function handler(req, res) {
       let result = { success: false };
       if (call.name === 'save_lead') {
         result = await saveLeadToSheet(call.args);
+        if (result.success) {
+          leadEventId = await trackLead(call.args, req, tracking);
+        }
       }
 
       // Send function result back to get final text response
@@ -221,6 +265,7 @@ export default async function handler(req, res) {
       success: true,
       response: responseText,
       timestamp: new Date().toISOString(),
+      ...(leadEventId ? { lead: { eventId: leadEventId } } : {}),
     });
 
   } catch (error) {
