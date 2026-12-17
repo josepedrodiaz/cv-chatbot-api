@@ -9,7 +9,8 @@
     "sync": "node scripts/sync-dogma.mjs",
     "check": "node scripts/sync-dogma.mjs --check",
     "status": "node scripts/sync-dogma.mjs --status",
-    "deploy": "node scripts/sync-dogma.mjs && vercel --prod"
+    "deploy": "node scripts/sync-dogma.mjs && vercel --prod",
+    "test": "node --test lib/*.test.js"
   },
   "keywords": [
     "chatbot",
